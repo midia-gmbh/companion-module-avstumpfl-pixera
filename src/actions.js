@@ -168,13 +168,15 @@ module.exports = {
 						break;
 					case 3:
 						for (let i = 0; i < self.CHOICES_TIMELINEFEEDBACK.length; i++) {
+							//-1 is the 'Selected Timeline' placeholder, not a timeline of its own
+							if (self.CHOICES_TIMELINEFEEDBACK[i]['handle'] == -1) continue;
 							if (opt.timeline_transport_mode == 4) {
 								self.pixera.sendParams(
 									0,
 									'Pixera.Timelines.Timeline.toggleTransport',
 									{
 										handle: parseInt(
-											self.CHOICES_TIMELINEFEEDBACK[k]['handle']
+											self.CHOICES_TIMELINEFEEDBACK[i]['handle']
 										),
 									}
 								);

@@ -71,6 +71,64 @@ function cueDefinitions(prefix, displayName) {
   return defs
 }
 
+// Definitions and values for the watched cues configured as "<Timeline>.<Cue>"
+function watchedCueDefinitions(instance) {
+  const defs = {}
+  for (const entry of cues.parseCueWatchList(instance)) {
+    const p = `watch_${entry.slug}`
+    defs[`${p}_countdown`]          = { name: `${entry.raw} - Countdown (frames)` }
+    defs[`${p}_countdown_timecode`] = { name: `${entry.raw} - Countdown (HH:MM:SS:FF)` }
+    defs[`${p}_time_timecode`]      = { name: `${entry.raw} - Cue Time (HH:MM:SS:FF)` }
+  }
+  return defs
+}
+
+function watchedCueValues(instance) {
+  const values = {}
+  for (const entry of cues.parseCueWatchList(instance)) {
+    const p = `watch_${entry.slug}`
+    const hit = cues.resolveWatchedCue(instance, entry)
+    const fps = hit && hit.timeline.fps ? parseInt(hit.timeline.fps) : 60
+    const cueTime = hit && hit.cue && hit.cue.time !== null && hit.cue.time !== undefined
+      ? Math.round(Number(hit.cue.time))
+      : null
+
+    if (cueTime === null) {
+      //timeline unknown, or no occurrence of that cue ahead of the playhead
+      values[`${p}_countdown`]          = ''
+      values[`${p}_countdown_timecode`] = ''
+      values[`${p}_time_timecode`]      = ''
+      continue
+    }
+
+    const remaining = Math.max(0, cueTime - hit.position)
+    values[`${p}_countdown`]          = remaining
+    values[`${p}_countdown_timecode`] = framesToTimeString(remaining, fps)
+    values[`${p}_time_timecode`]      = framesToTimeString(cueTime, fps)
+  }
+  return values
+}
+
+/*
+  Companion is handed a full set of values on every monitoring refresh, up to ~25 times a
+  second and for every timeline. Only what actually changed is sent; the cache is dropped
+  whenever the definitions are rebuilt so a fresh set is written after that.
+*/
+function writeChangedValues(instance, values) {
+  if (!instance.setVariableValues) return 0
+  const cache = instance._variableCache || (instance._variableCache = {})
+  const changed = {}
+  let count = 0
+  for (const [key, value] of Object.entries(values)) {
+    if (cache[key] === value) continue
+    cache[key] = value
+    changed[key] = value
+    count++
+  }
+  if (count > 0) instance.setVariableValues(changed)
+  return count
+}
+
 function assignPrefixed(target, prefix, values) {
   for (const [key, value] of Object.entries(values)) {
     target[`${prefix}_${key}`] = value
@@ -130,9 +188,13 @@ module.exports = {
       defs[`${sel}_countdown_timecode`] = { name: 'Selected Timeline - Countdown (HH:MM:SS:FF)' }
       defs[`${sel}_fps`]                = { name: 'Selected Timeline - FPS' }
       Object.assign(defs, cueDefinitions(sel, 'Selected Timeline'))
+      Object.assign(defs, watchedCueDefinitions(instance))
+      Object.assign(values, watchedCueValues(instance))
+      cues.logCueWatchStatus(instance)
 
       if (instance.setVariableDefinitions) instance.setVariableDefinitions(defs)
-      if (instance.setVariableValues)      instance.setVariableValues(values)
+      instance._variableCache = {}
+      writeChangedValues(instance, values)
     } catch (e) {
       if (instance && instance.log) instance.log('error', `variables.initDefinitions error: ${e.message}`)
     }
@@ -184,8 +246,9 @@ module.exports = {
       values['timeline_selected_countdown_timecode'] = framesToTimeString(sCountdown, sFps)
       values['timeline_selected_fps']                = sFps
       assignPrefixed(values, 'timeline_selected', cueValues(instance, s))
+      Object.assign(values, watchedCueValues(instance))
 
-      if (instance.setVariableValues) instance.setVariableValues(values)
+      writeChangedValues(instance, values)
     } catch (e) {
       if (instance && instance.log) instance.log('error', `variables.updateVariables error: ${e.message}`)
     }
@@ -212,7 +275,7 @@ module.exports = {
         'timeline_selected_fps':                sFps,
       }
       assignPrefixed(values, 'timeline_selected', cueValues(instance, s))
-      if (instance.setVariableValues) instance.setVariableValues(values)
+      writeChangedValues(instance, values)
     } catch (e) {
       if (instance && instance.log) instance.log('error', `variables.updateSelectedVariables error: ${e.message}`)
     }

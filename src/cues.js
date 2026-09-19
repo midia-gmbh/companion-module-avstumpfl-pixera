@@ -1,3 +1,5 @@
+const { timeStringToFrames } = require('./util')
+
 /*
   Cue cache for the Pixera Companion module.
 
@@ -7,8 +9,9 @@
     instance.CUESBYTIMELINE  timelineHandle -> [cueHandle, ...] sorted by time
     instance.CHOICES_CUENAME    dropdown choices for name based actions (id = cue name)
 
-  Cues are fetched once per connect (Timeline.getCues + Cue.getAttributes + Cue.getTime)
-  and kept in sync through the cueAdded/cueChanged/cueRemoved/cueApplied monitoring subjects.
+  Cues are fetched once per connect (Timeline.getCueInfosAsJsonString, falling back to
+  Timeline.getCues plus Cue.getAttributes/getTime per cue) and kept in sync through the
+  cueAdded/cueChanged/cueRemoved/cueApplied monitoring subjects.
 */
 
 // Display name for a cue: its name, or - for unnamed cues - its cue number.
@@ -142,6 +145,248 @@ function removeCuesOfTimeline(instance, timelineHandle) {
     if (instance.CUES) delete instance.CUES[h]
   }
   delete instance.CUESBYTIMELINE[timelineHandle]
+}
+
+/*
+  Pixera hands out all cue infos of a timeline in one call (getCueInfosAsJsonString), which
+  replaces two requests per cue. The payload is a JSON array of cue objects:
+
+    {"handle": 8354726848226765, "index": 13, "name": "Clip12", "number": 451,
+     "formattedNumber": "451", "operation": "Play", "time": "00:09:49:41",
+     "countdown": "00:01:07:35", "waitDuration": 0, "note": "", "color": "#000000",
+     "jumpgoal": "none", "jumpmode": "none"}
+
+  Note that times are timecode strings, not frames, so they are converted with the fps of the
+  timeline. Anything unexpected returns null and the caller falls back to the per cue calls.
+*/
+function parseCueInfos(payload, fps) {
+  let data = payload
+  if (typeof data === 'string') {
+    try {
+      data = JSON.parse(data)
+    } catch (e) {
+      return null
+    }
+  }
+  if (!data) return null
+
+  const list = Array.isArray(data) ? data : data.cues || data.entries || data.items || null
+  if (!Array.isArray(list)) return null
+
+  const pick = (obj, names) => {
+    for (const n of names) {
+      if (obj[n] !== undefined && obj[n] !== null) return obj[n]
+    }
+    return undefined
+  }
+
+  const cues = []
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') return null
+    const handle = pick(raw, ['handle', 'cueHandle'])
+    const time = timeStringToFrames(pick(raw, ['time', 'timeInFrames', 'cueTime']), fps)
+    //without a handle and a usable time the entry is of no use to us
+    if (handle === undefined || time === null) return null
+    cues.push({
+      handle: Number(handle),
+      time: time,
+      name: pick(raw, ['name', 'cueName']),
+      index: pick(raw, ['index', 'cueIndex']),
+      operation: pick(raw, ['operation']),
+      number: pick(raw, ['number']),
+      numberFormatted: pick(raw, ['formattedNumber', 'numberFormatted']),
+      waitDuration: pick(raw, ['waitDuration']),
+      note: pick(raw, ['note']),
+    })
+  }
+  return cues
+}
+
+/*
+  Watched cues: the config lists "<Timeline>.<Cue>" entries, comma separated, and each entry
+  gets its own countdown. Timeline names may contain dots, so an entry is split at the dot that
+  follows a known timeline name and only falls back to the first dot when no timeline matches.
+*/
+function slugify(text) {
+  return String(text)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+}
+
+// Strip matching single or double quotes some users put around their entries
+function unquote(text) {
+  const t = String(text).trim()
+  if (t.length >= 2 && ((t[0] === '"' && t.endsWith('"')) || (t[0] === "'" && t.endsWith("'")))) {
+    return t.slice(1, -1).trim()
+  }
+  return t
+}
+
+/*
+  Quotes around the whole list ("A, B") are stripped, quotes around single entries
+  ("A", "B") are not - those are handled per entry after splitting, otherwise the outer
+  strip would eat the first and last quote of the list and leave the rest mismatched.
+*/
+function unquoteList(text) {
+  const t = String(text).trim()
+  if (t.length >= 2 && ((t[0] === '"' && t.endsWith('"')) || (t[0] === "'" && t.endsWith("'")))) {
+    const inner = t.slice(1, -1)
+    if (!inner.includes(t[0])) return inner.trim()
+  }
+  return t
+}
+
+/*
+  Timeline keyword for an entry that should follow the timeline selected in Pixera, e.g.
+  "*.MAZ ENDE". A real timeline of that name wins, it is matched first.
+*/
+const SELECTED_TIMELINE_KEYWORDS = ['*']
+
+function parseCueWatchList(instance) {
+  const raw = instance && instance.config ? unquoteList(instance.config.cue_watch_list || '') : ''
+  if (!raw) return []
+
+  /*
+    Parsing depends on the config text and on the known timeline names (an entry is split at
+    the dot after a timeline name). Both rarely change while this runs on every refresh, so
+    the result is cached until one of them does.
+  */
+  const signature =
+    raw + '|' + (instance.CHOICES_TIMELINEFEEDBACK || []).map((t) => `${t.handle}:${t.name}`).join(',')
+  if (instance._cueWatchCache && instance._cueWatchCache.signature === signature) {
+    return instance._cueWatchCache.entries
+  }
+
+  const timelines = (instance.CHOICES_TIMELINEFEEDBACK || []).filter((t) => t.handle !== -1)
+  const entries = []
+  const seen = new Set()
+
+  for (const part of String(raw).split(',')) {
+    const text = unquote(part)
+    if (text === '') continue
+
+    let timelineName = null
+    let cueName = null
+    for (const tl of timelines) {
+      const name = tl.name && tl.name !== '0' ? String(tl.name) : ''
+      if (name === '' || !text.toLowerCase().startsWith(`${name.toLowerCase()}.`)) continue
+      //longest matching timeline name wins
+      if (timelineName === null || name.length > timelineName.length) {
+        timelineName = name
+        cueName = text.slice(name.length + 1)
+      }
+    }
+
+    //no timeline of that name: the selected-timeline keyword, else split at the first dot
+    let followsSelection = false
+    if (timelineName === null) {
+      for (const keyword of SELECTED_TIMELINE_KEYWORDS) {
+        if (!text.toLowerCase().startsWith(`${keyword}.`)) continue
+        if (timelineName === null || keyword.length > timelineName.length) {
+          timelineName = text.slice(0, keyword.length)
+          cueName = text.slice(keyword.length + 1)
+          followsSelection = true
+        }
+      }
+    }
+
+    if (timelineName === null) {
+      const dot = text.indexOf('.')
+      if (dot <= 0 || dot === text.length - 1) continue
+      timelineName = text.slice(0, dot)
+      cueName = text.slice(dot + 1)
+    }
+
+    timelineName = timelineName.trim()
+    cueName = cueName.trim()
+    if (timelineName === '' || cueName === '') continue
+
+    //one variable name for every spelling of the keyword
+    const slug = followsSelection
+      ? slugify(`selected_${cueName}`)
+      : slugify(`${timelineName}_${cueName}`)
+    if (slug === '' || seen.has(slug)) continue
+    seen.add(slug)
+    entries.push({ raw: text, timelineName, cueName, slug, followsSelection })
+  }
+
+  instance._cueWatchCache = { signature, entries }
+  return entries
+}
+
+/*
+  Resolve one watched entry against the live state: the next occurrence of that cue name after
+  the current position of its timeline. Returns null when the timeline is unknown, and a null
+  cue when no occurrence lies ahead.
+*/
+function resolveWatchedCue(instance, entry) {
+  const wantedTimeline = entry.timelineName.toLowerCase()
+  const selectedHandle = ((instance.SELECTEDTIMELINES || [])[0])
+  const tl = entry.followsSelection
+    ? (instance.CHOICES_TIMELINEFEEDBACK || []).find(
+        (t) => t.handle !== -1 && t.handle === selectedHandle
+      )
+    : (instance.CHOICES_TIMELINEFEEDBACK || []).find(
+        (t) => t.handle !== -1 && String(t.name).trim().toLowerCase() === wantedTimeline
+      )
+  if (!tl) return null
+
+  const wantedCue = entry.cueName.toLowerCase()
+
+  const position = tl.timelinePositions ? parseInt(tl.timelinePositions) : 0
+  let cue = null
+  //cues are held in chronological order, so the first hit ahead is the next occurrence
+  for (const c of getCuesOfTimeline(instance, tl.handle)) {
+    const label = cueLabel(c).trim().toLowerCase()
+    const name = String(c.name === undefined || c.name === null ? '' : c.name).trim().toLowerCase()
+    if (label !== wantedCue && name !== wantedCue) continue
+    const t = cueTime(c)
+    if (t === null || t <= position) continue
+    cue = c
+    break
+  }
+
+  return { timeline: tl, cue: cue, position: position }
+}
+
+/*
+  Log what the configured cue countdown entries resolved to. Called on rebuild (not per poll),
+  so the log shows the current understanding without spamming.
+*/
+function logCueWatchStatus(instance) {
+  if (!instance || !instance.log) return
+  const entries = parseCueWatchList(instance)
+  const configured = instance.config ? instance.config.cue_watch_list : ''
+  if (entries.length === 0) {
+    if (configured && String(configured).trim() !== '') {
+      instance.log('warn', `Cue countdowns: no usable entry in "${configured}" - expected <Timeline>.<Cue>, comma separated`)
+    }
+    return
+  }
+  for (const entry of entries) {
+    const hit = resolveWatchedCue(instance, entry)
+    if (!hit) {
+      instance.log(
+        'warn',
+        entry.followsSelection
+          ? `Cue countdowns: no timeline selected in Pixera (entry "${entry.raw}")`
+          : `Cue countdowns: timeline "${entry.timelineName}" not found (entry "${entry.raw}")`
+      )
+    } else if (!hit.cue) {
+      const known = getCuesOfTimeline(instance, hit.timeline.handle).some(
+        (c) => cueLabel(c).trim().toLowerCase() === entry.cueName.toLowerCase()
+      )
+      instance.log(
+        known ? 'debug' : 'warn',
+        known
+          ? `Cue countdowns: "${entry.raw}" has no occurrence ahead of the playhead`
+          : `Cue countdowns: cue "${entry.cueName}" not found on timeline "${hit.timeline.name}"`
+      )
+    } else {
+      instance.log('debug', `Cue countdowns: "${entry.raw}" -> variable watch_${entry.slug}_countdown`)
+    }
+  }
 }
 
 /*
@@ -352,6 +597,10 @@ module.exports = {
   getCue,
   getCuesOfTimeline,
   findCueByLabel,
+  parseCueInfos,
+  parseCueWatchList,
+  resolveWatchedCue,
+  logCueWatchStatus,
   cueOptionFields,
   readCueOption,
   syncTimelineCues,

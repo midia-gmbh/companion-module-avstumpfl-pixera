@@ -1,4 +1,4 @@
-const { InstanceBase, InstanceStatus, TCPHelper } = require('@companion-module/base')
+const { InstanceBase, InstanceStatus, Regex } = require('@companion-module/base')
 
 const Pixera = require('./src/Pixera')
 const config = require('./src/config')
@@ -48,6 +48,11 @@ class PixeraInstance extends InstanceBase {
 		self.CUES = {};
 		self.CUESBYTIMELINE = {};
 		self.CHOICES_FADELIST = [];
+
+		//input validation patterns used by the action option fields
+		self.REGEX_FLOAT = Regex.SIGNED_FLOAT;
+		self.REGEX_NUMBER = Regex.NUMBER;
+		self.REGEX_INT = Regex.SIGNED_NUMBER;
 
 		self.INDEX_LIVESYSTEM = 0;
 		self.INDEX_STUDIOCAMERA = 0;

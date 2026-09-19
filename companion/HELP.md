@@ -73,9 +73,41 @@ Countdown** in Pixera are therefore skipped, matching what the countdown shows. 
 countdown is running, the chronologically next cue is reported. This behaviour can be turned
 off with **Next cue follows countdown** in the instance configuration.
 
+**Cue countdowns** – the instance configuration takes a comma separated list of
+`<Timeline>.<Cue>` entries, written exactly as the names appear in Pixera and without
+quotes:
+
+```
+Timeline 1.MAZ ENDE, *.Loop
+```
+
+`*` as the timeline follows whatever is selected in Pixera, so the countdown always refers to
+that cue on the selected timeline. A real timeline named `*` takes precedence. Upper/lower
+case does not matter, surrounding quotes are accepted and stripped. Each entry
+gets its own variables, named after the entry:
+
+| Variable | Description |
+|---|---|
+| `$(pixera:watch_SLUG_countdown)` | Frames until that cue |
+| `$(pixera:watch_SLUG_countdown_timecode)` | Time until that cue as HH:MM:SS:FF |
+| `$(pixera:watch_SLUG_time_timecode)` | Position of that cue on its timeline |
+
+`SLUG` is the entry in lower case with every other character replaced by `_`, so
+`Timeline 1.MAZ ENDE` becomes `watch_timeline_1_maz_ende_countdown`. Entries using `*` are named
+`watch_selected_<cue>_…`, for example `*.Loop` becomes `watch_selected_loop_countdown`. The variable list in
+Companion shows the readable entry name next to it. If the cue name exists more than once on
+the timeline, the next occurrence ahead of the playhead is used; once no occurrence is left
+ahead, the variables are empty. The Companion log reports what each entry resolved to, and
+warns about an unknown timeline, an unknown cue or an entry without a dot.
+
 Cues are read once per connect and then kept in sync through the `cueAdded`, `cueChanged`,
-`cueRemoved` and `cueApplied` monitoring subjects. Like position and countdown, these live
-updates require **polling** to be enabled in the instance configuration.
+`cueRemoved` and `cueApplied` monitoring subjects.
+
+From **API revision 481** on, the module switches Pixera to event oriented monitoring
+(`Pixera.Utility.setMonitoringEventMode` with mode `all`). Pixera then pushes every update on
+its own, polling is switched off and the **Enable polling** setting no longer matters. On
+older Pixera versions the method is not sent and the module keeps polling, so live values
+still depend on that setting.
 
 Selected timeline variables:
 
@@ -96,6 +128,9 @@ Ready-to-use button presets are automatically generated for every timeline loade
 
 **Selected Timeline** – Transport (Play/Pause/Stop/Toggle), Cue Navigation (jump and blend), Cue Info, Fade, Timecode/Countdown display
 **Timeline: \<Name\>** – Same set per timeline, plus a Select button, one *Goto* and one *Blend* button per cue (first 128 cues)
+
+**Cue Countdowns** – one *Countdown* and one *Cue Time* button per entry of the cue countdown
+list in the instance configuration. The section only appears once entries are configured.
 
 Blend presets use the **Default Blendtime** from the instance configuration. It only pre-fills
 the field, every action keeps its own editable blendtime.

@@ -46,7 +46,7 @@ module.exports = {
 				id: 'polling',
 				label: 'Enable polling',
 				tooltip:
-					'Required for transport state, timecode, countdown and cue updates. While disabled, the corresponding variables and feedbacks keep the values read at connect.',
+					'Required for transport state, timecode, countdown and cue updates. While disabled, the corresponding variables and feedbacks keep the values read at connect. Pixera from API revision 481 on pushes these updates by itself, then this setting is not used.',
 				width: 6,
 				default: false,
 			},
@@ -75,6 +75,16 @@ module.exports = {
 					'Reports the cue the timeline is counting down to as the next cue, so cues set to "Exclude Cue from Countdown" in Pixera are skipped. When disabled, the next cue is always the chronologically next one.',
 				width: 6,
 				default: true,
+			},
+
+			{
+				type: 'textinput',
+				id: 'cue_watch_list',
+				label: 'Cue countdowns',
+				tooltip:
+					'Comma separated list of Timeline.Cue entries. Example (no quotes, type it exactly like this): Timeline 1.MAZ ENDE, *.Loop - Use * as the timeline to follow the selection in Pixera. Each entry gets its own countdown variable. If a cue name exists more than once on the timeline, the next upcoming occurrence is used.',
+				width: 12,
+				default: '',
 			},
 
 			// --- Defaults ---

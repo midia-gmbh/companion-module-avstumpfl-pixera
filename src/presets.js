@@ -177,6 +177,23 @@ module.exports = {
 
 		sections.push(selSection)
 
+		// --- Configured cue countdowns ("<Timeline>.<Cue>" entries from the config) ---
+		const watchEntries = cues.parseCueWatchList(self)
+		if (watchEntries.length > 0) {
+			const watchSection = { id: 'cue_countdowns', name: 'Cue Countdowns', definitions: [] }
+			const watchGroup = makeGroup('cue_watch', 'Countdown', 'Countdown to the cues configured in the instance settings.')
+			for (const entry of watchEntries) {
+				addPreset(presetsObj, watchGroup, `cue_watch_${entry.slug}_countdown`, {
+					name: `${entry.raw} – Countdown`,
+					style: { text: `${entry.cueName}\n$(pixera:watch_${entry.slug}_countdown_timecode)`, size: '14', color: WHITE, bgcolor: BLACK },
+					steps: [{ down: [], up: [] }],
+					feedbacks: [],
+				})
+			}
+			watchSection.definitions.push(watchGroup)
+			sections.push(watchSection)
+		}
+
 		// --- Per-Timeline Presets ---
 		for (const tl of (self.CHOICES_TIMELINEFEEDBACK || []).filter(tl => tl.handle !== -1)) {
 			const { name, handle } = tl
@@ -219,7 +236,7 @@ module.exports = {
 					)
 				}
 				const cueListGroup = makeGroup(`tl_${h}_cue_list`, 'Cues', 'Jump to a specific cue of this timeline.')
-				const cueBlendGroup = makeGroup(`tl_${h}_cue_blend`, 'Blend to Cue', `Blend to a specific cue of this timeline, using ${blendtime} frames.`)
+				const cueBlendGroup = makeGroup(`tl_${h}_cue_blend`, 'Blend to Cue', `Blend to a specific cue of this timeline, using default blendtime: ${blendtime} frames.`)
 				for (const cue of shown) {
 					const cueName = cues.cueLabel(cue)
 					const currentFb = { feedbackId: 'cue_is_current', options: { timelinename_feedback: handle, [`cue_feedback_${handle}`]: cueName, cue_feedback: cueName, fg: WHITE, bg: CUE_ACTIVE_BG } }
@@ -231,7 +248,7 @@ module.exports = {
 					})
 					addPreset(presetsObj, cueBlendGroup, `tl_${h}_cue_blend_${cue.handle}`, {
 						name: `${name} – Blend to ${cueName}`,
-						style: { text: `Blend\n${cueName}`, size: '14', color: WHITE, bgcolor: CUE_BLEND_BG },
+						style: { text: `${cueName}`, size: '14', color: WHITE, bgcolor: CUE_BLEND_BG },
 						steps: [{ down: [{ actionId: 'blend_cue_name', options: { timelinename_blendcuename: handle, [`blend_cue_name_${handle}`]: cueName, blend_cue_name: cueName, blend_name_frames: blendtime } }], up: [] }],
 						feedbacks: [currentFb],
 					})

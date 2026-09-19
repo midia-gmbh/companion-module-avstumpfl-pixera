@@ -5,6 +5,11 @@ const { isIP } = require('net');
 const variablesHelper = require('./variables');
 const cuesHelper = require('./cues');
 
+//API revision from which setMonitoringEventMode is confirmed to exist
+const MONITORING_EVENT_MODE_REVISION = 481;
+//shortest gap between two variable/feedback refreshes when Pixera pushes events
+const MONITORING_REFRESH_MS = 40;
+
 const MONITORING_SUBJECTS_CUES = [
 	'cueAdded',
 	'cueChanged',
@@ -162,6 +167,14 @@ class Pixera {
 			clearTimeout(this.cue_resync_timer);
 			this.cue_resync_timer = null;
 		}
+		if (this.monitoring_refresh_timer) {
+			clearTimeout(this.monitoring_refresh_timer);
+			this.monitoring_refresh_timer = null;
+		}
+		if (this.choices_rebuild_timer) {
+			clearTimeout(this.choices_rebuild_timer);
+			this.choices_rebuild_timer = null;
+		}
 		if (this.socket) {
 			this.socket.destroy();
 			delete this.socket;
@@ -184,6 +197,7 @@ class Pixera {
 		return command;
 	}
 	send(id, method) {
+		let self = this.instance;
 		if (id == undefined || !method) {
 			self.log('error', 'missing id,method or param in send');
 			return;
@@ -237,12 +251,60 @@ class Pixera {
 	  Rebuilding actions, feedbacks, variable definitions and presets is expensive and every
 	  timeline/cue reply would otherwise trigger a full rebuild. Coalesce them into one run.
 	*/
+	/*
+	  Build the timeline dropdown list from the known timelines. It used to be appended to on
+	  every getAttributes reply, which duplicated entries whenever a timeline was re-read.
+	*/
+	rebuildTimelineChoices() {
+		let self = this.instance;
+		const choices = [{ label: '', id: 0 }];
+		if ((self.CHOICES_TIMELINEHANDLE || []).indexOf(-1) !== -1) {
+			choices.push({ label: 'Selected Timeline', id: -1 });
+		}
+		for (const tl of self.CHOICES_TIMELINEFEEDBACK || []) {
+			if (tl.handle === -1) continue;
+			choices.push({
+				label: tl.name && tl.name !== '0' ? tl.name : 'Timeline_' + tl.handle,
+				id: tl.handle,
+			});
+		}
+		self.CHOICES_TIMELINENAME = choices;
+	}
+	//the cue labels offered for 'Selected Timeline', used to skip pointless rebuilds
+	selectionChoicesSignature() {
+		let self = this.instance;
+		const handle = (self.SELECTEDTIMELINES || [])[0];
+		//only the offered labels matter, not which timeline they come from
+		if (handle === undefined || handle === null) return 'none';
+		return cuesHelper
+			.getCuesOfTimeline(self, handle)
+			.map((c) => cuesHelper.cueLabel(c))
+			.join('|');
+	}
+	/*
+	  Light rebuild for a changed selection: actions and feedbacks carry the cue dropdowns, so
+	  rebuilding those is enough. A pending full rebuild covers this anyway.
+	*/
+	scheduleChoicesRebuild() {
+		let self = this.instance;
+		if (this.choices_rebuild_timer || this.rebuild_timer) return;
+		this.choices_rebuild_timer = setTimeout(() => {
+			this.choices_rebuild_timer = null;
+			try {
+				self.updateActions();
+				self.initFeedbacks();
+			} catch (e) {
+				self.log('error', 'choices rebuild failed: ' + e.message);
+			}
+		}, 250);
+	}
 	scheduleRebuild() {
 		let self = this.instance;
 		if (this.rebuild_timer) return;
 		this.rebuild_timer = setTimeout(() => {
 			this.rebuild_timer = null;
 			try {
+				this.rebuildTimelineChoices();
 				cuesHelper.rebuildCueChoices(self);
 				self.updateActions();
 				self.initFeedbacks();
@@ -257,7 +319,20 @@ class Pixera {
 			}
 		}, 250);
 	}
+	/*
+	  Load the cues of a timeline. getCueInfosAsJsonString delivers everything in one reply,
+	  which saves two requests per cue; if Pixera answers with something we cannot read, the
+	  handler falls back to getCues plus getAttributes/getTime per cue.
+	*/
 	initCues(timelineHandle) {
+		if (!this.pending_cue_infos) this.pending_cue_infos = [];
+		//an error reply carries no context, so keep the handle to fall back with
+		this.pending_cue_infos.push(timelineHandle);
+		this.sendParams(67, 'Pixera.Timelines.Timeline.getCueInfosAsJsonString', {
+			handle: timelineHandle,
+		});
+	}
+	initCuesPerCue(timelineHandle) {
 		this.sendParams(61, 'Pixera.Timelines.Timeline.getCues', {
 			handle: timelineHandle,
 		});
@@ -365,6 +440,7 @@ class Pixera {
 		self.CHOICES_CUENAME = [];
 		self.CUES = {};
 		self.CUESBYTIMELINE = {};
+		this.pending_cue_infos = [];
 		self.CHOICES_FADELIST = [];
 		self.SELECTEDTIMELINES = [];
 
@@ -380,10 +456,244 @@ class Pixera {
 		this.send(13, 'Pixera.Screens.getScreens');
 		this.send(14, 'Pixera.Screens.getScreenNames');
 	}
+	/*
+	  Apply one monitoring payload. Used for the reply to pollMonitoring and, when Pixera
+	  pushes them (event mode), for single monitoring events.
+	*/
+	processMonitoringSubjects(result) {
+		let self = this.instance;
+		if (result == null) return;
+							for (var c = 0; c < result.length; c++) {
+								if (result[c]['name'] == 'timelineTransport') {
+									//transport change
+									var timelineTransport = result[c]['entries'];
+									for (var b = 0; b < timelineTransport.length; b++) {
+										for (
+											var t = 0;
+											t < self.CHOICES_TIMELINEFEEDBACK.length;
+											t++
+										) {
+											if (
+												timelineTransport[b]['handle'] ==
+												self.CHOICES_TIMELINEFEEDBACK[t]['handle']
+											) {
+												self.CHOICES_TIMELINEFEEDBACK[t]['timelineTransport'] =
+													timelineTransport[b]['value'];
+												this.markFeedback('timeline_state');
+												//self.log('debug', 'transport:',self.CHOICES_TIMELINEFEEDBACK);
+											}
+										}
+									}
+								} else if (result[c]['name'] == 'timelinePositions') {
+									//timeline time
+									var timelinePositions = result[c]['entries'];
+									for (var b = 0; b < timelinePositions.length; b++) {
+										for (
+											var t = 0;
+											t < self.CHOICES_TIMELINEFEEDBACK.length;
+											t++
+										) {
+											if (
+												timelinePositions[b]['handle'] ==
+												self.CHOICES_TIMELINEFEEDBACK[t]['handle']
+											) {
+												self.CHOICES_TIMELINEFEEDBACK[t]['timelinePositions'] =
+													timelinePositions[b]['value'];
+												this.markFeedback('timeline_positions');
+												//self.log('debug', 'positions:',self.CHOICES_TIMELINEFEEDBACK);
+											}
+										}
+									}
+								} else if (result[c]['name'] == 'timelineCountdowns') {
+									//timeline remain
+									var timelineCountdowns = result[c]['entries'];
+									for (var b = 0; b < timelineCountdowns.length; b++) {
+										for (
+											var t = 0;
+											t < self.CHOICES_TIMELINEFEEDBACK.length;
+											t++
+										) {
+											if (
+												timelineCountdowns[b]['handle'] ==
+												self.CHOICES_TIMELINEFEEDBACK[t]['handle']
+											) {
+												self.CHOICES_TIMELINEFEEDBACK[t]['timelineCountdowns'] =
+													timelineCountdowns[b]['value'];
+												//flag 1 = counting down to the next cue, 2 = cue wait duration
+												self.CHOICES_TIMELINEFEEDBACK[t]['countdownFlag'] =
+													timelineCountdowns[b]['flag'];
+												this.markFeedback('timeline_countdowns');
+												//self.log('debug', 'countdowns:',self.CHOICES_TIMELINEFEEDBACK);
+											}
+										}
+									}
+								} else if (result[c]['name'] == 'timelineAdded') {
+									for (var b = 0; b < result[c]['entries'].length; b++) {
+										var addedHandles = result[c]['entries'][b]['handles'] || [];
+										for (var h = 0; h < addedHandles.length; h++) {
+											var newHandle = addedHandles[h];
+											if (self.CHOICES_TIMELINEFEEDBACK.some(t => t.handle === newHandle)) continue;
+											var sentinelIdx = self.CHOICES_TIMELINEHANDLE.indexOf(-1);
+											if (sentinelIdx !== -1) {
+												self.CHOICES_TIMELINEHANDLE.splice(sentinelIdx, 0, newHandle);
+											} else {
+												self.CHOICES_TIMELINEHANDLE.push(newHandle);
+											}
+											self.CHOICES_TIMELINEFEEDBACK.push({
+												handle: newHandle,
+												timelineTransport: '0',
+												timelinePositions: '0',
+												timelineCountdowns: '0',
+												name: '0',
+												fps: '0',
+												cueApplied: null,
+												cueCurrent: null,
+												cueNext: null,
+												cuePrev: null,
+											});
+											this.sendParams(12, 'Pixera.Timelines.Timeline.getAttributes', { handle: newHandle });
+										}
+									}
+									this.scheduleRebuild();
+								} else if (result[c]['name'] == 'timelineRemoved') {
+									for (var b = 0; b < result[c]['entries'].length; b++) {
+										var removedHandles = result[c]['entries'][b]['handles'] || [];
+										for (var h = 0; h < removedHandles.length; h++) {
+											var removedHandle = removedHandles[h];
+											self.CHOICES_TIMELINEHANDLE = self.CHOICES_TIMELINEHANDLE.filter(h => h !== removedHandle);
+											self.CHOICES_TIMELINEFEEDBACK = self.CHOICES_TIMELINEFEEDBACK.filter(t => t.handle !== removedHandle);
+											self.CHOICES_TIMELINENAME = self.CHOICES_TIMELINENAME.filter(t => t.id !== removedHandle);
+											if (self.SELECTEDTIMELINEFEEDBACK && self.SELECTEDTIMELINEFEEDBACK.handle === removedHandle) {
+												self.SELECTEDTIMELINEFEEDBACK = null;
+											}
+											cuesHelper.removeCuesOfTimeline(self, removedHandle);
+										}
+									}
+									this.scheduleRebuild();
+								} else if (result[c]['name'] == 'timelineRenamed') {
+									for (var b = 0; b < result[c]['entries'].length; b++) {
+										var namePre  = result[c]['entries'][b]['namePre'];
+										var namePost = result[c]['entries'][b]['namePost'];
+										// Update name in-place by matching the old name
+										var tlEntry = self.CHOICES_TIMELINEFEEDBACK.find(t => t.name === namePre);
+										if (tlEntry) {
+											tlEntry.name = namePost;
+											// Also update the CHOICES_TIMELINENAME label
+											var nameEntry = (self.CHOICES_TIMELINENAME || []).find(t => t.label === namePre);
+											if (nameEntry) nameEntry.label = namePost;
+										}
+									}
+									// Rebuild so display names in actions, variable defs and presets reflect new name
+									this.scheduleRebuild();
+								} else if (result[c]['name'] == 'cueAdded') {
+									for (var b = 0; b < result[c]['entries'].length; b++) {
+										var addedCues = result[c]['entries'][b]['handles'] || [];
+										self.log('debug', 'monitoring cueAdded: ' + addedCues.join(','));
+										for (var h = 0; h < addedCues.length; h++) {
+											//the owning timeline is unknown for a new cue
+											this.resolveCue(addedCues[h]);
+										}
+									}
+								} else if (result[c]['name'] == 'cueChanged') {
+									for (var b = 0; b < result[c]['entries'].length; b++) {
+										var changedCues = result[c]['entries'][b]['handles'] || [];
+										self.log('debug', 'monitoring cueChanged: ' + changedCues.join(','));
+										for (var h = 0; h < changedCues.length; h++) {
+											var changedCue = self.CUES ? self.CUES[changedCues[h]] : undefined;
+											if (!changedCue || changedCue.timelineHandle === null || changedCue.timelineHandle === undefined) {
+												//Pixera also reports brand new cues here - resolve their timeline first
+												this.resolveCue(changedCues[h]);
+											} else {
+												//name, number and time may all have changed
+												this.requestCueDetails(changedCues[h]);
+												this.scheduleCueResync(changedCue.timelineHandle);
+											}
+										}
+									}
+								} else if (result[c]['name'] == 'cueRemoved') {
+									for (var b = 0; b < result[c]['entries'].length; b++) {
+										var removedCues = result[c]['entries'][b]['handles'] || [];
+										self.log('debug', 'monitoring cueRemoved: ' + removedCues.join(','));
+										for (var h = 0; h < removedCues.length; h++) {
+											var goneCue = self.CUES ? self.CUES[removedCues[h]] : undefined;
+											//remember the timeline before dropping the record, then re-read its list
+											if (goneCue) this.scheduleCueResync(goneCue.timelineHandle);
+											cuesHelper.removeCue(self, removedCues[h]);
+										}
+									}
+									cuesHelper.recomputePointers(self);
+									this.scheduleRebuild();
+								} else if (result[c]['name'] == 'cueApplied') {
+									for (var b = 0; b < result[c]['entries'].length; b++) {
+										var appliedCues = result[c]['entries'][b]['handles'] || [];
+										for (var h = 0; h < appliedCues.length; h++) {
+											var appliedHandle = appliedCues[h];
+											var appliedCue = self.CUES ? self.CUES[appliedHandle] : undefined;
+											if (!appliedCue || appliedCue.timelineHandle === null || appliedCue.timelineHandle === undefined) {
+												//unknown cue - resolve it, it will be picked up on the next apply
+												this.resolveCue(appliedHandle);
+												continue;
+											}
+											var appliedTl = self.CHOICES_TIMELINEFEEDBACK.find(t => t.handle === appliedCue.timelineHandle);
+											if (appliedTl) appliedTl.cueApplied = appliedHandle;
+										}
+									}
+								}
+							}
+
+							// After processing monitoring entries, refresh cue pointers and variables
+							this.scheduleMonitoringRefresh();
+	}
+	/*
+	  In event mode every pushed entry would otherwise trigger a full variable refresh, and
+	  positions arrive at frame rate. Refresh right away when the last one is long enough ago,
+	  otherwise batch whatever arrives in between.
+	*/
+	scheduleMonitoringRefresh() {
+		if (this.monitoring_refresh_timer) return;
+		const since = Date.now() - (this.monitoring_last_refresh || 0);
+		if (since >= MONITORING_REFRESH_MS) {
+			this.flushMonitoringRefresh();
+			return;
+		}
+		this.monitoring_refresh_timer = setTimeout(() => {
+			this.monitoring_refresh_timer = null;
+			this.flushMonitoringRefresh();
+		}, MONITORING_REFRESH_MS - since);
+	}
+	//remember which feedback needs checking, the refresh does it once for the whole batch
+	markFeedback(feedbackId) {
+		if (!this.pending_feedbacks) this.pending_feedbacks = new Set();
+		this.pending_feedbacks.add(feedbackId);
+		this.scheduleMonitoringRefresh();
+	}
+	flushMonitoringRefresh() {
+		let self = this.instance;
+		this.monitoring_last_refresh = Date.now();
+		cuesHelper.recomputePointers(self);
+		if (this.pending_feedbacks) {
+			for (const feedbackId of this.pending_feedbacks) {
+				self.checkFeedbacks(feedbackId);
+			}
+			this.pending_feedbacks.clear();
+		}
+		self.checkFeedbacks('cue_is_current');
+		self.checkFeedbacks('cue_is_next');
+		if (variablesHelper.updateVariables) {
+			variablesHelper.updateVariables(self);
+		}
+	}
 	processReceivedData(data) {
 		let self = this.instance;
 		try {
 			let jsonData = JSON.parse(data);
+			//pushed monitoring event instead of a reply to one of our requests
+			if (jsonData.type === 'monEvent') {
+				this.processMonitoringSubjects([
+					{ name: jsonData.name, entries: jsonData.entries || [] },
+				]);
+				return;
+			}
 			if (jsonData.id == undefined) {
 				self.log('debug', 'id is missing in rec data: ' + data);
 				return;
@@ -396,6 +706,16 @@ class Pixera {
 					{
 						let result = jsonData.result;
 						self.VERSION = result;
+						/*
+						  Pixera can push monitoring entries instead of answering pollMonitoring.
+						  The method is documented from revision 481 on, older installations must
+						  not see it, so they keep polling.
+						*/
+						if (parseInt(result) >= MONITORING_EVENT_MODE_REVISION) {
+							this.sendParams(66, 'Pixera.Utility.setMonitoringEventMode', {
+								mode: 'all',
+							});
+						}
 					}
 					break;
 
@@ -433,21 +753,6 @@ class Pixera {
 						let result = jsonData.result;
 						let context = jsonData.context;
 						let handle = context['handle'];
-						for (var i = 0; i < self.CHOICES_TIMELINEHANDLE.length; i++) {
-							if (self.CHOICES_TIMELINEHANDLE[i] == handle) {
-								if (handle == -1) {
-									self.CHOICES_TIMELINENAME.push({
-										label: 'Selected Timeline',
-										id: self.CHOICES_TIMELINEHANDLE[i],
-									}); //set timeline name for dropdown menu
-								}
-								self.CHOICES_TIMELINENAME.push({
-									label: result['name'],
-									id: self.CHOICES_TIMELINEHANDLE[i],
-								}); //set timeline name for dropdown menu
-								break;
-							}
-						}
 						for (var k = 0; k < self.CHOICES_TIMELINEFEEDBACK.length; k++) {
 							if (self.CHOICES_TIMELINEFEEDBACK[k]['handle'] == handle) {
 								self.CHOICES_TIMELINEFEEDBACK[k]['name'] = result['name'];
@@ -1061,6 +1366,64 @@ class Pixera {
 						}
 					}
 					break;
+				case 66: //Pixera.Utility.setMonitoringEventMode
+					{
+						if (jsonData.result === true) {
+							self.MONITORING_EVENTS = true;
+							//with mode 'all' pollMonitoring returns nothing, so stop polling
+							if (self.retry_interval) {
+								clearInterval(self.retry_interval);
+								self.retry_interval = null;
+							}
+							self.log('info', 'Monitoring events active, Pixera pushes updates');
+						} else {
+							self.log('debug', 'Monitoring event mode refused, staying on polling');
+						}
+					}
+					break;
+				case 67: //Pixera.Timelines.Timeline.getCueInfosAsJsonString
+					{
+						let queued =
+							this.pending_cue_infos && this.pending_cue_infos.length
+								? this.pending_cue_infos.shift()
+								: null;
+						let timelineHandle =
+							jsonData.context && jsonData.context['handle'] != null
+								? jsonData.context['handle']
+								: queued;
+						if (timelineHandle == null) break;
+						//cue times come as timecode, so the fps of the timeline is needed
+						let infoTl = (self.CHOICES_TIMELINEFEEDBACK || []).find(
+							(x) => x.handle == timelineHandle
+						);
+						let infoFps = infoTl && parseInt(infoTl.fps) > 0 ? parseInt(infoTl.fps) : 60;
+						let infos = cuesHelper.parseCueInfos(jsonData.result, infoFps);
+						/*
+						  Fall back whenever this did not clearly deliver cues: an error reply, a
+						  payload we cannot read, or an empty list (which may be a timeline without
+						  cues, but getCues settles that with one request).
+						*/
+						if (infos === null || infos.length === 0) {
+							self.log(
+								'debug',
+								'getCueInfosAsJsonString gave no usable cues, using getCues: ' +
+									String(jsonData.result).slice(0, 200)
+							);
+							this.initCuesPerCue(timelineHandle);
+							break;
+						}
+						cuesHelper.syncTimelineCues(
+							self,
+							timelineHandle,
+							infos.map((c) => c.handle)
+						);
+						for (const info of infos) {
+							cuesHelper.upsertCue(self, info.handle, info);
+						}
+						cuesHelper.recomputePointers(self);
+						this.scheduleRebuild();
+					}
+					break;
 				case 65: //Pixera.Utility.subscribeMonitoringSubject
 					{
 						if (jsonData.result === false) {
@@ -1098,208 +1461,22 @@ class Pixera {
 					}
 					break;
 				case 10000: //monitoring
-					{
-						var result = jsonData.result;
-						if (result != null) {
-							for (var c = 0; c < result.length; c++) {
-								if (result[c]['name'] == 'timelineTransport') {
-									//transport change
-									var timelineTransport = result[c]['entries'];
-									for (var b = 0; b < timelineTransport.length; b++) {
-										for (
-											var t = 0;
-											t < self.CHOICES_TIMELINEFEEDBACK.length;
-											t++
-										) {
-											if (
-												timelineTransport[b]['handle'] ==
-												self.CHOICES_TIMELINEFEEDBACK[t]['handle']
-											) {
-												self.CHOICES_TIMELINEFEEDBACK[t]['timelineTransport'] =
-													timelineTransport[b]['value'];
-												self.checkFeedbacks('timeline_state');
-												//self.log('debug', 'transport:',self.CHOICES_TIMELINEFEEDBACK);
-											}
-										}
-									}
-								} else if (result[c]['name'] == 'timelinePositions') {
-									//timeline time
-									var timelinePositions = result[c]['entries'];
-									for (var b = 0; b < timelinePositions.length; b++) {
-										for (
-											var t = 0;
-											t < self.CHOICES_TIMELINEFEEDBACK.length;
-											t++
-										) {
-											if (
-												timelinePositions[b]['handle'] ==
-												self.CHOICES_TIMELINEFEEDBACK[t]['handle']
-											) {
-												self.CHOICES_TIMELINEFEEDBACK[t]['timelinePositions'] =
-													timelinePositions[b]['value'];
-												self.checkFeedbacks('timeline_positions');
-												//self.log('debug', 'positions:',self.CHOICES_TIMELINEFEEDBACK);
-											}
-										}
-									}
-								} else if (result[c]['name'] == 'timelineCountdowns') {
-									//timeline remain
-									var timelineCountdowns = result[c]['entries'];
-									for (var b = 0; b < timelineCountdowns.length; b++) {
-										for (
-											var t = 0;
-											t < self.CHOICES_TIMELINEFEEDBACK.length;
-											t++
-										) {
-											if (
-												timelineCountdowns[b]['handle'] ==
-												self.CHOICES_TIMELINEFEEDBACK[t]['handle']
-											) {
-												self.CHOICES_TIMELINEFEEDBACK[t]['timelineCountdowns'] =
-													timelineCountdowns[b]['value'];
-												//flag 1 = counting down to the next cue, 2 = cue wait duration
-												self.CHOICES_TIMELINEFEEDBACK[t]['countdownFlag'] =
-													timelineCountdowns[b]['flag'];
-												self.checkFeedbacks('timeline_countdowns');
-												//self.log('debug', 'countdowns:',self.CHOICES_TIMELINEFEEDBACK);
-											}
-										}
-									}
-								} else if (result[c]['name'] == 'timelineAdded') {
-									for (var b = 0; b < result[c]['entries'].length; b++) {
-										var addedHandles = result[c]['entries'][b]['handles'] || [];
-										for (var h = 0; h < addedHandles.length; h++) {
-											var newHandle = addedHandles[h];
-											if (self.CHOICES_TIMELINEFEEDBACK.some(t => t.handle === newHandle)) continue;
-											var sentinelIdx = self.CHOICES_TIMELINEHANDLE.indexOf(-1);
-											if (sentinelIdx !== -1) {
-												self.CHOICES_TIMELINEHANDLE.splice(sentinelIdx, 0, newHandle);
-											} else {
-												self.CHOICES_TIMELINEHANDLE.push(newHandle);
-											}
-											self.CHOICES_TIMELINEFEEDBACK.push({
-												handle: newHandle,
-												timelineTransport: '0',
-												timelinePositions: '0',
-												timelineCountdowns: '0',
-												name: '0',
-												fps: '0',
-												cueApplied: null,
-												cueCurrent: null,
-												cueNext: null,
-												cuePrev: null,
-											});
-											this.sendParams(12, 'Pixera.Timelines.Timeline.getAttributes', { handle: newHandle });
-										}
-									}
-									this.scheduleRebuild();
-								} else if (result[c]['name'] == 'timelineRemoved') {
-									for (var b = 0; b < result[c]['entries'].length; b++) {
-										var removedHandles = result[c]['entries'][b]['handles'] || [];
-										for (var h = 0; h < removedHandles.length; h++) {
-											var removedHandle = removedHandles[h];
-											self.CHOICES_TIMELINEHANDLE = self.CHOICES_TIMELINEHANDLE.filter(h => h !== removedHandle);
-											self.CHOICES_TIMELINEFEEDBACK = self.CHOICES_TIMELINEFEEDBACK.filter(t => t.handle !== removedHandle);
-											self.CHOICES_TIMELINENAME = self.CHOICES_TIMELINENAME.filter(t => t.id !== removedHandle);
-											if (self.SELECTEDTIMELINEFEEDBACK && self.SELECTEDTIMELINEFEEDBACK.handle === removedHandle) {
-												self.SELECTEDTIMELINEFEEDBACK = null;
-											}
-											cuesHelper.removeCuesOfTimeline(self, removedHandle);
-										}
-									}
-									this.scheduleRebuild();
-								} else if (result[c]['name'] == 'timelineRenamed') {
-									for (var b = 0; b < result[c]['entries'].length; b++) {
-										var namePre  = result[c]['entries'][b]['namePre'];
-										var namePost = result[c]['entries'][b]['namePost'];
-										// Update name in-place by matching the old name
-										var tlEntry = self.CHOICES_TIMELINEFEEDBACK.find(t => t.name === namePre);
-										if (tlEntry) {
-											tlEntry.name = namePost;
-											// Also update the CHOICES_TIMELINENAME label
-											var nameEntry = (self.CHOICES_TIMELINENAME || []).find(t => t.label === namePre);
-											if (nameEntry) nameEntry.label = namePost;
-										}
-									}
-									// Rebuild so display names in actions, variable defs and presets reflect new name
-									this.scheduleRebuild();
-								} else if (result[c]['name'] == 'cueAdded') {
-									for (var b = 0; b < result[c]['entries'].length; b++) {
-										var addedCues = result[c]['entries'][b]['handles'] || [];
-										self.log('debug', 'monitoring cueAdded: ' + addedCues.join(','));
-										for (var h = 0; h < addedCues.length; h++) {
-											//the owning timeline is unknown for a new cue
-											this.resolveCue(addedCues[h]);
-										}
-									}
-								} else if (result[c]['name'] == 'cueChanged') {
-									for (var b = 0; b < result[c]['entries'].length; b++) {
-										var changedCues = result[c]['entries'][b]['handles'] || [];
-										self.log('debug', 'monitoring cueChanged: ' + changedCues.join(','));
-										for (var h = 0; h < changedCues.length; h++) {
-											var changedCue = self.CUES ? self.CUES[changedCues[h]] : undefined;
-											if (!changedCue || changedCue.timelineHandle === null || changedCue.timelineHandle === undefined) {
-												//Pixera also reports brand new cues here - resolve their timeline first
-												this.resolveCue(changedCues[h]);
-											} else {
-												//name, number and time may all have changed
-												this.requestCueDetails(changedCues[h]);
-												this.scheduleCueResync(changedCue.timelineHandle);
-											}
-										}
-									}
-								} else if (result[c]['name'] == 'cueRemoved') {
-									for (var b = 0; b < result[c]['entries'].length; b++) {
-										var removedCues = result[c]['entries'][b]['handles'] || [];
-										self.log('debug', 'monitoring cueRemoved: ' + removedCues.join(','));
-										for (var h = 0; h < removedCues.length; h++) {
-											var goneCue = self.CUES ? self.CUES[removedCues[h]] : undefined;
-											//remember the timeline before dropping the record, then re-read its list
-											if (goneCue) this.scheduleCueResync(goneCue.timelineHandle);
-											cuesHelper.removeCue(self, removedCues[h]);
-										}
-									}
-									cuesHelper.recomputePointers(self);
-									this.scheduleRebuild();
-								} else if (result[c]['name'] == 'cueApplied') {
-									for (var b = 0; b < result[c]['entries'].length; b++) {
-										var appliedCues = result[c]['entries'][b]['handles'] || [];
-										for (var h = 0; h < appliedCues.length; h++) {
-											var appliedHandle = appliedCues[h];
-											var appliedCue = self.CUES ? self.CUES[appliedHandle] : undefined;
-											if (!appliedCue || appliedCue.timelineHandle === null || appliedCue.timelineHandle === undefined) {
-												//unknown cue - resolve it, it will be picked up on the next apply
-												this.resolveCue(appliedHandle);
-												continue;
-											}
-											var appliedTl = self.CHOICES_TIMELINEFEEDBACK.find(t => t.handle === appliedCue.timelineHandle);
-											if (appliedTl) appliedTl.cueApplied = appliedHandle;
-										}
-									}
-								}
-							}
-
-							// After processing monitoring entries, refresh cue pointers and variables
-							cuesHelper.recomputePointers(self);
-							self.checkFeedbacks('cue_is_current');
-							self.checkFeedbacks('cue_is_next');
-
-							if (variablesHelper.updateVariables) {
-								variablesHelper.updateVariables(self);
-							}
-						}
-					}
+					this.processMonitoringSubjects(jsonData.result);
 					break;
 				case 10001:
 					{
 						var result = jsonData.result;
 						if (result != null) {
-							//the 'Selected Timeline' cue lists follow the selection, so rebuild on change
-							var selectionChanged =
-								(self.SELECTEDTIMELINES || []).join(',') !== result.join(',');
 							self.SELECTEDTIMELINES = result;
-							if (selectionChanged) {
-								this.scheduleRebuild();
+							/*
+							  Only the cue dropdowns that follow the selection depend on it, and only
+							  when the newly selected timeline offers different cues. Variable
+							  definitions and presets never do, so they are left alone.
+							*/
+							var choicesSignature = this.selectionChoicesSignature();
+							if (choicesSignature !== this.selection_choices_signature) {
+								this.selection_choices_signature = choicesSignature;
+								this.scheduleChoicesRebuild();
 							}
 
 							
