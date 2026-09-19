@@ -9,6 +9,9 @@ const cuesHelper = require('./cues');
 const MONITORING_EVENT_MODE_REVISION = 481;
 //shortest gap between two variable/feedback refreshes when Pixera pushes events
 const MONITORING_REFRESH_MS = 40;
+//range Pixera accepts for the timeline zoom factor, 1.0 is the neutral value
+const MIN_ZOOM_FACTOR = 0.01;
+const MAX_ZOOM_FACTOR = 60;
 
 const MONITORING_SUBJECTS_CUES = [
 	'cueAdded',
@@ -440,6 +443,7 @@ class Pixera {
 		self.CHOICES_CUENAME = [];
 		self.CUES = {};
 		self.CUESBYTIMELINE = {};
+		self.ZOOM_PENDING = {};
 		this.pending_cue_infos = [];
 		self.CHOICES_FADELIST = [];
 		self.SELECTEDTIMELINES = [];
@@ -1422,6 +1426,42 @@ class Pixera {
 						}
 						cuesHelper.recomputePointers(self);
 						this.scheduleRebuild();
+					}
+					break;
+				case 68: //Pixera.Timelines.Timeline.getZoomFactor -> relative zoom
+					{
+						let current = jsonData.result;
+						let handle = jsonData.context
+							? jsonData.context['handle']
+							: null;
+						let pending =
+							handle != null && self.ZOOM_PENDING
+								? self.ZOOM_PENDING[handle]
+								: undefined;
+						if (pending === undefined || current == null) break;
+						delete self.ZOOM_PENDING[handle];
+
+						/*
+						  Same behaviour as the zoom module in Pixera Control: a full step above a
+						  zoom of 1.0, tenths as soon as the step would take us below it, so the
+						  range under 1.0 stays reachable.
+						*/
+						const divider = Number(current) - Math.abs(pending.value) < 1 ? 10 : 1;
+						let next = Number(current) + pending.value / divider;
+						//Pixera shows two decimals, so do not send more precision than that
+						next = Math.round(next * 100) / 100;
+						if (!isFinite(next)) {
+							self.log('warn', 'Relative zoom would leave a usable range, ignored');
+							break;
+						}
+						//keep it inside the range Pixera accepts
+						if (next < MIN_ZOOM_FACTOR) next = MIN_ZOOM_FACTOR;
+						if (next > MAX_ZOOM_FACTOR) next = MAX_ZOOM_FACTOR;
+
+						this.sendParams(0, 'Pixera.Timelines.Timeline.setZoomFactor', {
+							handle: handle,
+							zoomFactor: next,
+						});
 					}
 					break;
 				case 65: //Pixera.Utility.subscribeMonitoringSubject

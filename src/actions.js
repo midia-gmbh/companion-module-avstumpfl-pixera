@@ -3546,6 +3546,75 @@ module.exports = {
 			},
 		};
 
+		actions.timeline_zoomfactor_relative = {
+			name: 'Timeline Zoom Factor (relative)',
+			options: [
+				{
+					type: 'dropdown',
+					label: 'Timeline',
+					id: 'timeline_zoomrel_timeline',
+					default: 0,
+					choices: self.CHOICES_TIMELINENAME,
+				},
+				{
+					type: 'dropdown',
+					label: 'Adjustment',
+					id: 'timeline_zoomrel_mode',
+					default: 'tick',
+					disableAutoExpression: true,
+					choices: [
+						{ id: 'tick', label: 'Step' },
+						{ id: 'reset', label: 'Reset to 1.0' },
+					],
+				},
+				{
+					type: 'textinput',
+					label: 'Step',
+					id: 'timeline_zoomrel_value',
+					default: '1',
+					isVisibleExpression: '$(options:timeline_zoomrel_mode) != "reset"',
+					tooltip:
+						'1 zooms in, -1 zooms out. Steps are whole numbers above a zoom of 1.0 and tenths below it, and stay within the Pixera range 0.01 to 60.',
+					regex: self.REGEX_FLOAT,
+				},
+			],
+			callback: async (event) => {
+				let opt = event.options;
+				if (opt.timeline_zoomrel_mode === 'reset') {
+					//no round trip needed, 1.0 is the neutral zoom
+					for (const handle of resolveTimelineHandles(
+						self,
+						opt.timeline_zoomrel_timeline
+					)) {
+						self.pixera.sendParams(0, 'Pixera.Timelines.Timeline.setZoomFactor', {
+							handle: handle,
+							zoomFactor: 1,
+						});
+					}
+					return;
+				}
+				let value = parseFloat(opt.timeline_zoomrel_value);
+				if (isNaN(value)) {
+					self.log('error', 'Timeline Zoom Factor (relative): value is not a number');
+					return;
+				}
+				if (!self.ZOOM_PENDING) self.ZOOM_PENDING = {};
+				for (const handle of resolveTimelineHandles(
+					self,
+					opt.timeline_zoomrel_timeline
+				)) {
+					//the current factor has to come from Pixera first, keyed per timeline
+					self.ZOOM_PENDING[handle] = {
+						mode: opt.timeline_zoomrel_mode,
+						value: value,
+					};
+					self.pixera.sendParams(68, 'Pixera.Timelines.Timeline.getZoomFactor', {
+						handle: handle,
+					});
+				}
+			},
+		};
+
 		actions.timeline_select = {
 			name: 'Timeline Select',
 			options: [
