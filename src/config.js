@@ -1,20 +1,8 @@
 const { Regex } = require('@companion-module/base')
 
-/*
-  Config layout: a heading per topic, the fields below it. Explanations live in the field
-  tooltips so the page stays scannable; widths add up to 12 per row so fields line up.
-*/
 module.exports = {
 	getConfigFields() {
 		return [
-			// --- Connection ---
-			{
-				type: 'static-text',
-				id: 'info_connection',
-				width: 12,
-				label: 'Connection',
-				value: 'Native implementation of the AV Stumpfl Pixera JSON/TCP API.',
-			},
 			{
 				type: 'textinput',
 				id: 'host',
@@ -32,15 +20,49 @@ module.exports = {
 				default: 1400,
 				regex: Regex.PORT,
 			},
-
-			// --- Live values ---
 			{
-				type: 'static-text',
-				id: 'info_polling',
-				width: 12,
-				label: 'Live Values',
-				value: 'Continuous updates for transport state, timecode and cues.',
+				type: 'checkbox',
+				id: 'backup_enabled',
+				label: 'Enable backup system',
+				tooltip:
+					'Sends every command to a second Pixera system in addition to the one above, and lets the Feedback source (which system drives variables and feedbacks) be switched between them at runtime, e.g. for manual failover during a show.',
+				width: 6,
+				default: false,
 			},
+			{
+				type: 'textinput',
+				id: 'host_backup',
+				label: 'Backup IP',
+				tooltip: 'IPv4 address of the backup Pixera system.',
+				width: 6,
+				isVisibleExpression: '$(options:backup_enabled) == true',
+				regex: Regex.IP,
+			},
+			{
+				type: 'number',
+				id: 'port_backup',
+				label: 'Backup Port',
+				tooltip: 'TCP port of the backup Pixera API. Usually the same as the primary port.',
+				width: 6,
+				isVisibleExpression: '$(options:backup_enabled) == true',
+				default: 1400,
+				regex: Regex.PORT,
+			},
+			{
+				type: 'dropdown',
+				id: 'default_feedback_source',
+				label: 'Default Feedback source',
+				tooltip:
+					'Which system drives variables and feedbacks right after (re)connecting. Can be switched live during a show with the "Switch Main/Backup System" action, without touching this setting or reconnecting.',
+				width: 6,
+				isVisibleExpression: '$(options:backup_enabled) == true',
+				default: 'master',
+				choices: [
+					{ id: 'master', label: 'Master' },
+					{ id: 'backup', label: 'Backup' },
+				],
+			},
+
 			{
 				type: 'checkbox',
 				id: 'polling',
@@ -76,25 +98,14 @@ module.exports = {
 				width: 6,
 				default: true,
 			},
-
 			{
-				type: 'textinput',
-				id: 'cue_watch_list',
-				label: 'Cue countdowns',
-				tooltip:
-					'Comma separated list of Timeline.Cue entries. Example (no quotes, type it exactly like this): Timeline 1.MAZ ENDE, *.Loop - Use * as the timeline to follow the selection in Pixera. Each entry gets its own countdown variable. If a cue name exists more than once on the timeline, the next upcoming occurrence is used.',
-				width: 12,
-				default: '',
+			id: 'presets_info',
+			type: 'static-text',
+			label: 'Presets',
+			value: 'Default blendtime for new blend actions and presets, and whether unnamed cues are included in the generated Goto Cue and Blend to Cue presets.',
+			width: 12,
 			},
 
-			// --- Defaults ---
-			{
-				type: 'static-text',
-				id: 'info_defaults',
-				width: 12,
-				label: 'Defaults',
-				value: 'Initial values for newly created actions and presets.',
-			},
 			{
 				type: 'number',
 				id: 'blendtime_default',
@@ -106,11 +117,34 @@ module.exports = {
 				max: 100000,
 				default: 60,
 			},
+			{
+				type: 'checkbox',
+				id: 'presets_named_cues_only',
+				label: 'Only named cues in presets',
+				tooltip:
+					'Leaves cues without a name out of the generated Goto and Blend presets. They stay available in the actions, feedbacks and variables.',
+				width: 6,
+				default: false,
+			},
+			{
+				id: 'countdown_info',
+				type: 'static-text',
+				label: 'Seperate countdown variables',
+				value: 'Dedicated countdown variables for specific cues. If a cue name exists more than once on the timeline, the next upcoming occurrence is used.',
+				width: 12,
+			},
+			{
+				type: 'textinput',
+				id: 'cue_watch_list',
+				label: 'Cues to watch',
+				tooltip: 'Comma separated list of Timeline.Cue entries. Example: Timeline 1.Video End, *.Loop - Use * for Selected Timeline. Each entry gets its own countdown variable.',
+				width: 12,
+				default: '',
+			},
 
-			// --- Advanced ---
 			{
 				type: 'static-text',
-				id: 'info_advanced',
+				id: 'info_advanced_text',
 				width: 12,
 				label: 'Advanced',
 				value:

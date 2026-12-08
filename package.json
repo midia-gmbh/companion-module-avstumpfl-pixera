@@ -1,6 +1,6 @@
 {
 	"name": "avstumpfl-pixera",
-	"version": "4.0.0-beta14",
+	"version": "4.0.0-alpha15.1",
 	"main": "index.js",
 	"scripts": {
 		"format": "prettier -w .",

@@ -20,77 +20,78 @@ const MONITORING_SUBJECTS_CUES = [
 	'cueApplied',
 ];
 
+/*
+  processReceivedData reply ids that populate shared CHOICES/CUES state on the instance, which
+  Feedbacks and variables read from. These must only run on the connection currently driving
+  Feedbacks (this.isFeedbackSource) - otherwise a non-feedback connection's replies race the
+  feedback connection's and intermittently overwrite correct state with stale/duplicate data.
+  Every other reply id is a "resolve a handle, then act" command-chain completion (e.g. toggle
+  mute, blend to cue, delete resource) that must run on every connection unconditionally, so a
+  dual-write command actually reaches both Master and Backup.
+*/
+const STATE_BUILDING_REPLY_IDS = new Set([
+	11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+	35, 36, 48, 49, 50,
+	61, 62, 63, 64, 65, 66, 67,
+	10000, 10001,
+]);
+
 class Pixera {
-	constructor(instance, config) {
+	constructor(instance, config, roleOpts) {
 		this.instance = instance;
 		let self = instance;
+		const { role, label, host, port } = roleOpts;
+		this.role = role;
+		this.label = label;
+		this.isFeedbackSource = false;
+		this.commandsEnabled = true;
+		this.connectionStatus = undefined;
+		this.connectionMessage = undefined;
+		this.apiRevision = null;
+		this._pushModeRequested = false;
+		this.muteToggleLayer = null;
 		//buffer for receive stream
-		if (isIP(config.host) !== 4) {
-			self.log('error', self.config + ' is not a valid IP');
+		if (isIP(host) !== 4) {
+			self.log('error', `${label} host is not a valid IP`);
 			return;
 		}
-		if (config.host) {
-			this.socket = new TCPHelper(config.host, config.port);
-			this.socket.on('status_change', function (status, message) {
-				self.updateStatus(status, message);
+		if (host) {
+			this.socket = new TCPHelper(host, port);
+			this.socket.on('status_change', (status, message) => {
+				this.connectionStatus = status;
+				this.connectionMessage = message;
+				self.refreshConnectionState();
 			});
 
-			this.socket.on('disconnect', function (err) {
-				self.log('error', 'Network error: ' + err.message);
-				clearInterval(self.retry_interval);
-				clearInterval(self.getSelectedTimelines);
+			this.socket.on('disconnect', (err) => {
+				self.log('error', `Network error (${this.label}): ` + err.message);
+				clearInterval(this.retry_interval);
+				clearInterval(this.getSelectedTimelines);
+				this._pushModeRequested = false;
 			});
 
-			this.socket.on('error', function (err) {
-				self.log('error', 'Network error: ' + err.message);
-				clearInterval(self.retry_interval);
-				clearInterval(self.getSelectedTimelines);
+			this.socket.on('error', (err) => {
+				self.log('error', `Network error (${this.label}): ` + err.message);
+				clearInterval(this.retry_interval);
+				clearInterval(this.getSelectedTimelines);
+				this._pushModeRequested = false;
 			});
 
-			this.socket.on('close', function () {
-				self.log('debug', 'Close Connection.');
-				clearInterval(self.retry_interval);
-				clearInterval(self.getSelectedTimelines);
+			this.socket.on('close', () => {
+				self.log('debug', `Close Connection (${this.label}).`);
+				clearInterval(this.retry_interval);
+				clearInterval(this.getSelectedTimelines);
+				this._pushModeRequested = false;
 			});
 			this.socket.on('connect', () => {
-				self.log('info', 'Pixera Connected');
+				self.log('info', `Pixera ${this.label} Connected`);
 				//use version to filter commands
 				this.send(1, 'Pixera.Utility.getApiRevision');
 				//send message to get reply
 				this.sendParams(99, 'Pixera.Utility.setShowContextInReplies', {
 					doShow: true,
 				});
-				//make sure the cue subjects are part of the monitoring for this connection
-				for (const subject of MONITORING_SUBJECTS_CUES) {
-					this.sendParams(65, 'Pixera.Utility.subscribeMonitoringSubject', {
-						subject: subject,
-					});
-				}
-				self.initFeedbacks();
-				this.initVariables();
-				this.initLiveSystems();
-				this.initOutputs();
-				this.initStudioCameras();
-				this.initProjectors();
-				//don't get resources because it take to long
-				//this.initResources();
-				this.initResourceFolders();
-				/*this.initTranscodingFolders();*/
-				this.initTimelines();
-				this.initScreens();
-				if (self.config.polling) {
-					//self.log('debug',config.polling_rate);
-					self.retry_interval = setInterval(
-						this.retry.bind(this),
-						config.polling_rate
-					); //ms for poll timelinestate
-					this.retry();
-				}
-				self.getSelectedTimelines = setInterval(
-					this.getSelectedTimeline.bind(this),
-					100
-				); //ms for poll selected Timelines
-				this.getSelectedTimeline();
+				if (this.isFeedbackSource) this.activateAsFeedbackSource();
 			});
 			let currentLength = 0;
 			let splittetMessage = '';
@@ -159,9 +160,8 @@ class Pixera {
 		}
 	}
 	destroy() {
-		let self = this.instance;
-		clearInterval(self.retry_interval);
-		clearInterval(self.getSelectedTimelines);
+		clearInterval(this.retry_interval);
+		clearInterval(this.getSelectedTimelines);
 		if (this.rebuild_timer) {
 			clearTimeout(this.rebuild_timer);
 			this.rebuild_timer = null;
@@ -182,6 +182,70 @@ class Pixera {
 			this.socket.destroy();
 			delete this.socket;
 		}
+	}
+	/*
+	  Runs the state-building init sequence (subscribe to monitoring, populate the CHOICES and
+	  CUES state, start polling) that used to live inline in the 'connect' handler. Callable both
+	  right after connecting (if this connection is the configured Feedback source) and later at
+	  runtime when the Feedback source is switched, since the socket is already open then.
+	*/
+	activateAsFeedbackSource() {
+		let self = this.instance;
+		this.isFeedbackSource = true;
+		if (!(this.socket && this.socket.isConnected)) return;
+		for (const subject of MONITORING_SUBJECTS_CUES) {
+			this.sendParams(65, 'Pixera.Utility.subscribeMonitoringSubject', {
+				subject: subject,
+			});
+		}
+		self.initFeedbacks();
+		this.initVariables();
+		this.initLiveSystems();
+		this.initOutputs();
+		this.initStudioCameras();
+		this.initProjectors();
+		//don't get resources because it take to long
+		//this.initResources();
+		this.initResourceFolders();
+		/*this.initTranscodingFolders();*/
+		this.initTimelines();
+		this.initScreens();
+		if (self.config.polling) {
+			this.retry_interval = setInterval(
+				this.retry.bind(this),
+				self.config.polling_rate
+			); //ms for poll timelinestate
+			this.retry();
+		}
+		this.getSelectedTimelines = setInterval(
+			this.getSelectedTimeline.bind(this),
+			100
+		); //ms for poll selected Timelines
+		this.getSelectedTimeline();
+		this.enablePushModeIfSupported();
+	}
+	//stops driving Feedbacks/variables; the socket and commandsEnabled are untouched
+	deactivateAsFeedbackSource() {
+		this.isFeedbackSource = false;
+		clearInterval(this.retry_interval);
+		this.retry_interval = null;
+		clearInterval(this.getSelectedTimelines);
+		this.getSelectedTimelines = null;
+		if (this.monitoring_refresh_timer) {
+			clearTimeout(this.monitoring_refresh_timer);
+			this.monitoring_refresh_timer = null;
+		}
+		this._pushModeRequested = false;
+	}
+	/*
+	  Pixera can push monitoring entries instead of answering pollMonitoring. The method is
+	  documented from revision 481 on, older installations must not see it, so they keep polling.
+	*/
+	enablePushModeIfSupported() {
+		if (!this.isFeedbackSource || this._pushModeRequested) return;
+		if (!this.apiRevision || this.apiRevision < MONITORING_EVENT_MODE_REVISION) return;
+		this._pushModeRequested = true;
+		this.sendParams(66, 'Pixera.Utility.setMonitoringEventMode', { mode: 'all' });
 	}
 	generateCommand(id, method, params) {
 		let self = this.instance;
@@ -247,7 +311,7 @@ class Pixera {
 		if (this.socket && this.socket.isConnected) {
 			this.socket.send(cmd);
 		} else {
-			self.log('error', 'Pixera not connected. Can not send command');
+			self.log('error', `Pixera (${this.label}) not connected. Can not send command`);
 		}
 	}
 	/*
@@ -693,13 +757,20 @@ class Pixera {
 			let jsonData = JSON.parse(data);
 			//pushed monitoring event instead of a reply to one of our requests
 			if (jsonData.type === 'monEvent') {
-				this.processMonitoringSubjects([
-					{ name: jsonData.name, entries: jsonData.entries || [] },
-				]);
+				//only the connection currently driving Feedbacks may write shared CHOICES/CUES state
+				if (this.isFeedbackSource) {
+					this.processMonitoringSubjects([
+						{ name: jsonData.name, entries: jsonData.entries || [] },
+					]);
+				}
 				return;
 			}
 			if (jsonData.id == undefined) {
 				self.log('debug', 'id is missing in rec data: ' + data);
+				return;
+			}
+			//see STATE_BUILDING_REPLY_IDS above the class for why this only blocks some ids
+			if (STATE_BUILDING_REPLY_IDS.has(jsonData.id) && !this.isFeedbackSource) {
 				return;
 			}
 			switch (jsonData.id) {
@@ -708,18 +779,8 @@ class Pixera {
 
 				case 1: //set version
 					{
-						let result = jsonData.result;
-						self.VERSION = result;
-						/*
-						  Pixera can push monitoring entries instead of answering pollMonitoring.
-						  The method is documented from revision 481 on, older installations must
-						  not see it, so they keep polling.
-						*/
-						if (parseInt(result) >= MONITORING_EVENT_MODE_REVISION) {
-							this.sendParams(66, 'Pixera.Utility.setMonitoringEventMode', {
-								mode: 'all',
-							});
-						}
+						this.apiRevision = parseInt(jsonData.result);
+						this.enablePushModeIfSupported();
 					}
 					break;
 
@@ -1147,14 +1208,16 @@ class Pixera {
 				case 44: //Pixera.Timelines.Layer.getInst
 				case 45: //Pixera.Timelines.Layer.getInst
 					{
-						self.MUTE_TOGGLE_LAYER = jsonData.result;
+						//kept per-connection (not shared on self) so Master/Backup replies to the
+						//same toggle-mute press can't clobber each other's in-flight layer handle
+						this.muteToggleLayer = jsonData.result;
 						if (jsonData.id == 45) {
 							this.sendParams(47, 'Pixera.Timelines.Layer.getIsAudioMuted', {
-								handle: self.MUTE_TOGGLE_LAYER,
+								handle: this.muteToggleLayer,
 							});
 						} else {
 							this.sendParams(46, 'Pixera.Timelines.Layer.getIsLayerMuted', {
-								handle: self.MUTE_TOGGLE_LAYER,
+								handle: this.muteToggleLayer,
 							});
 						}
 					}
@@ -1166,21 +1229,21 @@ class Pixera {
 						if (result == true) {
 							if (jsonData.id == 46) {
 								this.sendParams(0, 'Pixera.Timelines.Layer.unMuteLayer', {
-									handle: self.MUTE_TOGGLE_LAYER,
+									handle: this.muteToggleLayer,
 								});
 							} else {
 								this.sendParams(0, 'Pixera.Timelines.Layer.unMuteAudio', {
-									handle: self.MUTE_TOGGLE_LAYER,
+									handle: this.muteToggleLayer,
 								});
 							}
 						} else {
 							if (jsonData.id == 46) {
 								this.sendParams(0, 'Pixera.Timelines.Layer.muteLayer', {
-									handle: self.MUTE_TOGGLE_LAYER,
+									handle: this.muteToggleLayer,
 								});
 							} else {
 								this.sendParams(0, 'Pixera.Timelines.Layer.muteAudio', {
-									handle: self.MUTE_TOGGLE_LAYER,
+									handle: this.muteToggleLayer,
 								});
 							}
 						}
@@ -1375,11 +1438,11 @@ class Pixera {
 						if (jsonData.result === true) {
 							self.MONITORING_EVENTS = true;
 							//with mode 'all' pollMonitoring returns nothing, so stop polling
-							if (self.retry_interval) {
-								clearInterval(self.retry_interval);
-								self.retry_interval = null;
+							if (this.retry_interval) {
+								clearInterval(this.retry_interval);
+								this.retry_interval = null;
 							}
-							self.log('info', 'Monitoring events active, Pixera pushes updates');
+							self.log('info', `Monitoring events active, Pixera (${this.label}) pushes updates`);
 						} else {
 							self.log('debug', 'Monitoring event mode refused, staying on polling');
 						}
@@ -1439,7 +1502,19 @@ class Pixera {
 								? self.ZOOM_PENDING[handle]
 								: undefined;
 						if (pending === undefined || current == null) break;
-						delete self.ZOOM_PENDING[handle];
+						/*
+						  Both Master and Backup reply to the same getZoomFactor request and each
+						  must send its own setZoomFactor, so the shared pending entry is only
+						  dropped once every connection that was asked has replied, not on the
+						  first reply.
+						*/
+						if (pending.repliesExpected === undefined) {
+							pending.repliesExpected = self.pixera._connections().length;
+						}
+						pending.repliesExpected -= 1;
+						if (pending.repliesExpected <= 0) {
+							delete self.ZOOM_PENDING[handle];
+						}
 
 						/*
 						  Same behaviour as the zoom module in Pixera Control: a full step above a

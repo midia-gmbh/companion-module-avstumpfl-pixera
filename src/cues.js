@@ -28,6 +28,11 @@ function cueLabel(cue) {
   return `Cue ${cue.handle}`
 }
 
+// Whether a cue carries a real name, as opposed to being shown by its cue number
+function hasCueName(cue) {
+  return !!(cue && cue.name !== undefined && cue.name !== null && String(cue.name).trim() !== '')
+}
+
 function getCue(instance, cueHandle) {
   if (!instance || !instance.CUES) return undefined
   return instance.CUES[cueHandle]
@@ -594,6 +599,7 @@ function rebuildCueChoices(instance) {
 
 module.exports = {
   cueLabel,
+  hasCueName,
   getCue,
   getCuesOfTimeline,
   findCueByLabel,

@@ -3,6 +3,7 @@
   - Per-timeline variables use the numeric handle as ID (stable across renames)
   - Selected-timeline variables use the fixed prefix 'timeline_selected'
 */
+const { InstanceStatus } = require('@companion-module/base')
 const { framesToTimeString, stateToString } = require('./util')
 const cues = require('./cues')
 
@@ -192,11 +193,46 @@ module.exports = {
       Object.assign(values, watchedCueValues(instance))
       cues.logCueWatchStatus(instance)
 
+      // Master/Backup connection and Feedback-source state (always present)
+      defs['feedback_source']          = { name: 'Feedback Source (Master/Backup)' }
+      defs['master_connection_status'] = { name: 'Master - Connection Status' }
+      defs['backup_connection_status'] = { name: 'Backup - Connection Status' }
+      defs['master_commands_enabled']  = { name: 'Master - Commands Enabled' }
+      defs['backup_commands_enabled']  = { name: 'Backup - Commands Enabled' }
+
       if (instance.setVariableDefinitions) instance.setVariableDefinitions(defs)
       instance._variableCache = {}
       writeChangedValues(instance, values)
+      this.updateConnectionVariables(instance)
     } catch (e) {
       if (instance && instance.log) instance.log('error', `variables.initDefinitions error: ${e.message}`)
+    }
+  },
+
+  // Master/Backup connection status, Feedback source and decouple state (called on every change)
+  updateConnectionVariables: function (instance) {
+    try {
+      if (!instance) return
+      const text = (status) => ({
+        [InstanceStatus.Ok]:           'Connected',
+        [InstanceStatus.Connecting]:   'Connecting',
+        [InstanceStatus.Disconnected]: 'Disconnected',
+        [InstanceStatus.UnknownError]: 'Error',
+      }[status] || 'Unknown')
+
+      writeChangedValues(instance, {
+        feedback_source: instance.feedbackSource === 'backup' ? 'Backup' : 'Master',
+        master_connection_status: instance.pixeraMaster ? text(instance.pixeraMaster.connectionStatus) : 'Not Configured',
+        backup_connection_status: instance.config && instance.config.backup_enabled
+          ? (instance.pixeraBackup ? text(instance.pixeraBackup.connectionStatus) : 'Not Configured')
+          : 'Disabled',
+        master_commands_enabled: instance.pixeraMaster ? (instance.pixeraMaster.commandsEnabled !== false ? 'Yes' : 'No') : 'Disabled',
+        backup_commands_enabled: instance.config && instance.config.backup_enabled
+          ? (instance.pixeraBackup ? (instance.pixeraBackup.commandsEnabled !== false ? 'Yes' : 'No') : 'Not Configured')
+          : 'Disabled',
+      })
+    } catch (e) {
+      if (instance && instance.log) instance.log('error', `variables.updateConnectionVariables error: ${e.message}`)
     }
   },
 

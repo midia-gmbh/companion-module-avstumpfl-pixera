@@ -1,4 +1,4 @@
-const { combineRgb } = require('@companion-module/base')
+const { combineRgb, InstanceStatus } = require('@companion-module/base')
 const cues = require('./cues')
 module.exports = {
 	initFeedbacks() {
@@ -357,6 +357,82 @@ module.exports = {
 					const val = parts[feedback.options.show_label]
 					if (val !== undefined) return { text: val.toString() }
 				}
+			},
+			master_connected: {
+				type: 'advanced',
+				name: 'Master - Connection Status',
+				options: [
+					{ type: 'colorpicker', label: 'Foreground color', id: 'fg', default: combineRgb(255, 255, 255) },
+					{ type: 'colorpicker', label: 'Background color', id: 'bg', default: combineRgb(0, 255, 0) },
+				],
+				callback: function (feedback) {
+					if (self.pixeraMaster && self.pixeraMaster.connectionStatus === InstanceStatus.Ok) {
+						return { color: feedback.options.fg, bgcolor: feedback.options.bg }
+					}
+				},
+			},
+			backup_connected: {
+				type: 'advanced',
+				name: 'Backup - Connection Status',
+				options: [
+					{ type: 'colorpicker', label: 'Foreground color', id: 'fg', default: combineRgb(255, 255, 255) },
+					{ type: 'colorpicker', label: 'Background color', id: 'bg', default: combineRgb(0, 255, 0) },
+				],
+				callback: function (feedback) {
+					if (self.pixeraBackup && self.pixeraBackup.connectionStatus === InstanceStatus.Ok) {
+						return { color: feedback.options.fg, bgcolor: feedback.options.bg }
+					}
+				},
+			},
+			feedback_source_is: {
+				type: 'advanced',
+				name: 'Feedback Source Is',
+				options: [
+					{
+						type: 'dropdown',
+						label: 'System',
+						id: 'source',
+						default: 'master',
+						choices: [
+							{ id: 'master', label: 'Master' },
+							{ id: 'backup', label: 'Backup' },
+						],
+					},
+					{ type: 'colorpicker', label: 'Foreground color', id: 'fg', default: combineRgb(255, 255, 255) },
+					{ type: 'colorpicker', label: 'Background color', id: 'bg', default: combineRgb(0, 128, 255) },
+				],
+				callback: function (feedback) {
+					const current = self.feedbackSource === 'backup' ? 'backup' : 'master'
+					if (current === feedback.options.source) {
+						return { color: feedback.options.fg, bgcolor: feedback.options.bg }
+					}
+				},
+			},
+			master_commands_enabled: {
+				type: 'advanced',
+				name: 'Master - Commands Enabled',
+				options: [
+					{ type: 'colorpicker', label: 'Foreground color', id: 'fg', default: combineRgb(255, 255, 255) },
+					{ type: 'colorpicker', label: 'Background color', id: 'bg', default: combineRgb(255, 0, 0) },
+				],
+				callback: function (feedback) {
+					if (self.pixeraMaster && self.pixeraMaster.commandsEnabled === false) {
+						return { color: feedback.options.fg, bgcolor: feedback.options.bg }
+					}
+				},
+			},
+			backup_commands_enabled: {
+				type: 'advanced',
+				name: 'Backup - Commands Enabled',
+				options: [
+					{ type: 'colorpicker', label: 'Foreground color', id: 'fg', default: combineRgb(255, 255, 255) },
+					{ type: 'colorpicker', label: 'Background color', id: 'bg', default: combineRgb(255, 0, 0) },
+				],
+				callback: function (feedback) {
+					if (self.pixeraBackup && self.pixeraBackup.commandsEnabled === false) {
+						return { color: feedback.options.fg, bgcolor: feedback.options.bg }
+					}
+				},
 			},
 		};//close feedbacks
 		self.setFeedbackDefinitions(feedbacks);

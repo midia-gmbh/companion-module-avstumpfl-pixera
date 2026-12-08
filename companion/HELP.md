@@ -127,7 +127,8 @@ Selected timeline variables:
 Ready-to-use button presets are automatically generated for every timeline loaded from Pixera:
 
 **Selected Timeline** – Transport (Play/Pause/Stop/Toggle), Cue Navigation (jump and blend), Cue Info, Fade, Timecode/Countdown display
-**Timeline: \<Name\>** – Same set per timeline, plus a Select button, one *Goto* and one *Blend* button per cue (first 128 cues)
+**Timeline: \<Name\>** – Same set per timeline, plus a Select button, one *Goto* and one *Blend* button per cue
+(**Only named cues** in the instance configuration leaves cues without a name out of these)
 
 **Cue Countdowns** – one *Countdown* and one *Cue Time* button per entry of the cue countdown
 list in the instance configuration. The section only appears once entries are configured.

@@ -4243,6 +4243,59 @@ module.exports = {
 			},
 		};
 
+		actions.switch_feedback_source = {
+			name: 'Switch Main/Backup System',
+			options: [
+				{
+					type: 'dropdown',
+					label: 'Feedback source',
+					id: 'source',
+					default: 'master',
+					choices: self.config.backup_enabled
+						? [
+								{ id: 'master', label: 'Master' },
+								{ id: 'backup', label: 'Backup' },
+								{ id: 'toggle', label: 'Toggle' },
+						  ]
+						: [{ id: 'master', label: 'Master' }],
+				},
+			],
+			callback: async (event) => {
+				self.setFeedbackSource(event.options.source);
+			},
+		};
+
+		actions.set_commands_enabled = {
+			name: 'Enable/Disable Commands to Master/Backup',
+			options: [
+				{
+					type: 'dropdown',
+					label: 'System',
+					id: 'target',
+					default: 'master',
+					choices: self.config.backup_enabled
+						? [
+								{ id: 'master', label: 'Master' },
+								{ id: 'backup', label: 'Backup' },
+						  ]
+						: [{ id: 'master', label: 'Master' }],
+				},
+				{
+					type: 'dropdown',
+					label: 'Commands',
+					id: 'enabled',
+					default: 'true',
+					choices: [
+						{ id: 'true', label: 'Enabled' },
+						{ id: 'false', label: 'Disabled (decoupled)' },
+					],
+				},
+			],
+			callback: async (event) => {
+				self.setCommandsEnabled(event.options.target, event.options.enabled === 'true');
+			},
+		};
+
 		actions.api = {
 			name: 'API',
 			options: [

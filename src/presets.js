@@ -1,9 +1,6 @@
 const { combineRgb } = require('@companion-module/base')
 const cues = require('./cues')
 
-// Cue buttons are generated per cue; cap them so huge shows don't flood the preset browser
-const MAX_CUE_PRESETS_PER_TIMELINE = 128
-
 const WHITE = combineRgb(255, 255, 255)
 const BLACK = combineRgb(0, 0, 0)
 const GREEN = combineRgb(0, 200, 0)
@@ -225,19 +222,15 @@ module.exports = {
 				cueInfoGroup(presetsObj, `tl_${h}_cue_info`, 'Cue Info', `timeline_${handle}`, name)
 			)
 
-			// one button per cue of this timeline
-			const cueList = cues.getCuesOfTimeline(self, handle)
+			// one button per cue of this timeline, optionally named cues only
+			const namedOnly = !!(self.config && self.config.presets_named_cues_only)
+			const cueList = cues
+				.getCuesOfTimeline(self, handle)
+				.filter((cue) => !namedOnly || cues.hasCueName(cue))
 			if (cueList.length > 0) {
-				const shown = cueList.slice(0, MAX_CUE_PRESETS_PER_TIMELINE)
-				if (cueList.length > shown.length && self.log) {
-					self.log(
-						'info',
-						`Timeline "${name}" has ${cueList.length} cues, only the first ${shown.length} are offered as presets`
-					)
-				}
 				const cueListGroup = makeGroup(`tl_${h}_cue_list`, 'Cues', 'Jump to a specific cue of this timeline.')
 				const cueBlendGroup = makeGroup(`tl_${h}_cue_blend`, 'Blend to Cue', `Blend to a specific cue of this timeline, using default blendtime: ${blendtime} frames.`)
-				for (const cue of shown) {
+				for (const cue of cueList) {
 					const cueName = cues.cueLabel(cue)
 					const currentFb = { feedbackId: 'cue_is_current', options: { timelinename_feedback: handle, [`cue_feedback_${handle}`]: cueName, cue_feedback: cueName, fg: WHITE, bg: CUE_ACTIVE_BG } }
 					addPreset(presetsObj, cueListGroup, `tl_${h}_cue_${cue.handle}`, {
